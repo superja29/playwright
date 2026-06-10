@@ -22,6 +22,15 @@ model Watcher {
   alert_on_back_in_stock  Boolean  @default(true)
   check_frequency_minutes Int      @default(60)
   enabled                 Boolean  @default(true)
+  
+  // Health & strategy tracking
+  health_score            Float    @default(100)
+  consecutive_failures    Int      @default(0)
+  last_strategy_used      String?  // Which extraction strategy worked last
+  last_challenge_type     String?  // Last challenge encountered
+  total_checks            Int      @default(0)
+  total_blocks            Int      @default(0)
+  
   created_at              DateTime @default(now())
   updated_at              DateTime @updatedAt
   checks                  Check[]
@@ -29,18 +38,25 @@ model Watcher {
 }
 
 model Check {
-  id               String   @id @default(uuid())
-  watcher_id       String
-  watcher          Watcher  @relation(fields: [watcher_id], references: [id], onDelete: Cascade)
-  checked_at       DateTime @default(now())
-  price_value      Int?
-  price_text       String?
-  in_stock         Boolean?
-  status           String
-  error_message    String?
-  raw_excerpt      String?
-  response_time_ms Int?
-  created_at       DateTime @default(now())
+  id                    String   @id @default(uuid())
+  watcher_id            String
+  watcher               Watcher  @relation(fields: [watcher_id], references: [id], onDelete: Cascade)
+  checked_at            DateTime @default(now())
+  price_value           Int?
+  price_text            String?
+  in_stock              Boolean?
+  status                String
+  error_message         String?
+  raw_excerpt           String?
+  response_time_ms      Int?
+  
+  // Strategy & anti-bot tracking
+  extraction_strategy   String?  // NETWORK_API, EMBEDDED_DATA, JSON_LD, META_TAGS, CSS_SELECTOR, HEURISTIC
+  challenge_detected    Boolean  @default(false)
+  challenge_type        String?  // CLOUDFLARE_JS, CLOUDFLARE_TURNSTILE, DATADOME, etc.
+  challenge_resolved    Boolean  @default(true)
+  
+  created_at            DateTime @default(now())
 }
 
 model Notification {

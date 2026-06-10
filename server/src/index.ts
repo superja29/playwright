@@ -165,10 +165,12 @@ app.post('/api/detect-selector', async (req, res) => {
 app.post('/api/test-check', async (req, res) => {
     try {
         const { url, price_selector, stock_selector, availability_strategy } = req.body;
+        const store_domain = new URL(url).hostname;
         const mockWatcher = {
             url,
             price_selector,
             stock_selector,
+            store_domain,
             availability_strategy,
             out_of_stock_keywords: req.body.out_of_stock_keywords
         };
@@ -176,6 +178,86 @@ app.post('/api/test-check', async (req, res) => {
         res.json(result);
     } catch (e: any) {
         res.status(500).json({ error: e.message || 'Internal error' });
+    }
+});
+
+// Health Stats Endpoint
+app.get('/api/stats', async (req, res) => {
+    try {
+        const watchers = await prisma.watcher.findMany({
+            select: {
+                id: true,
+                name: true,
+                store_domain: true,
+                health_score: true,
+                consecutive_failures: true,
+                last_strategy_used: true,
+                last_challenge_type: true,
+                total_checks: true,
+                total_blocks: true,
+                enabled: true
+            },
+            orderBy: { health_score: 'asc' }
+        });
+
+        const recentChecks = await prisma.check.findMany({
+            take: 100,
+            orderBy: { created_at: 'desc' },
+            select: {
+                status: true,
+                extraction_strategy: true,
+                challenge_detected: true,
+                challenge_type: true,
+                challenge_resolved: true,
+                response_time_ms: true,
+                created_at: true
+            }
+        });
+
+        const totalChecks = recentChecks.length;
+        const successRate = totalChecks > 0 
+            ? (recentChecks.filter(c => c.status === 'OK').length / totalChecks * 100).toFixed(1) 
+            : '0';
+        const blockRate = totalChecks > 0 
+            ? (recentChecks.filter(c => c.status === 'BLOCKED').length / totalChecks * 100).toFixed(1) 
+            : '0';
+        const avgResponseTime = totalChecks > 0
+            ? Math.round(recentChecks.reduce((sum, c) => sum + (c.response_time_ms || 0), 0) / totalChecks)
+            : 0;
+
+        // Strategy breakdown
+        const strategyBreakdown: Record<string, number> = {};
+        for (const check of recentChecks.filter(c => c.status === 'OK' && c.extraction_strategy)) {
+            const strat = check.extraction_strategy!;
+            strategyBreakdown[strat] = (strategyBreakdown[strat] || 0) + 1;
+        }
+
+        // Challenge breakdown
+        const challengeBreakdown: Record<string, { total: number; resolved: number }> = {};
+        for (const check of recentChecks.filter(c => c.challenge_detected)) {
+            const type = check.challenge_type || 'UNKNOWN';
+            if (!challengeBreakdown[type]) challengeBreakdown[type] = { total: 0, resolved: 0 };
+            challengeBreakdown[type].total++;
+            if (check.challenge_resolved) challengeBreakdown[type].resolved++;
+        }
+
+        res.json({
+            watchers,
+            summary: {
+                totalWatchers: watchers.length,
+                enabledWatchers: watchers.filter(w => w.enabled).length,
+                avgHealthScore: watchers.length > 0 
+                    ? (watchers.reduce((sum, w) => sum + (w.health_score || 0), 0) / watchers.length).toFixed(1) 
+                    : '100',
+                recentSuccessRate: `${successRate}%`,
+                recentBlockRate: `${blockRate}%`,
+                avgResponseTimeMs: avgResponseTime,
+                strategyBreakdown,
+                challengeBreakdown
+            }
+        });
+    } catch (e: any) {
+        res.status(500).json({ error: e.message });
     }
 });
 
