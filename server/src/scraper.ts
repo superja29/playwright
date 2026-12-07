@@ -21,8 +21,9 @@
 import { Page, Browser, BrowserContext } from 'playwright';
 import { createStealthBrowser, closeBrowser, simulateHumanMouse, simulateHumanScroll, dismissCookieBanners, randomDelay } from './browser-profiles';
 import { interceptNetworkForPrice, extractFromEmbeddedData, NetworkPriceResult } from './network-extractor';
-import { navigateWithChallengeHandling, ChallengeResult } from './challenge-handler';
+import { navigateWithChallengeHandling, detectChallenge, hasProductContent, ChallengeResult } from './challenge-handler';
 import { postNavigationStealth } from './stealth';
+import { browserSlots } from './limiter';
 
 export type ExtractionStrategy =
   | 'NETWORK_API'
@@ -52,7 +53,11 @@ export type CheckResult = {
 /**
  * Run a full price check for a watcher using the multi-strategy pipeline.
  */
-export async function runCheck(watcher: any): Promise<CheckResult> {
+export function runCheck(watcher: any): Promise<CheckResult> {
+  return browserSlots.run(() => runCheckInner(watcher));
+}
+
+async function runCheckInner(watcher: any): Promise<CheckResult> {
   let browser: Browser | null = null;
   let context: BrowserContext | null = null;
   let page: Page | null = null;
@@ -89,16 +94,12 @@ export async function runCheck(watcher: any): Promise<CheckResult> {
 
     // ── Step 3: Check for challenge pages ──
     // If the network interception didn't catch a challenge, check explicitly
-    const content = await page.content();
-    const lowerContent = content.toLowerCase();
+    // Many normal pages load Cloudflare/DataDome/reCAPTCHA scripts, so a keyword
+    // match alone is not a block: only treat it as a challenge when the page also
+    // lacks product content.
     let challengeResult: ChallengeResult | null = null;
-    
-    const isChallenged = lowerContent.includes('checking your browser') ||
-                         lowerContent.includes('cloudflare') ||
-                         lowerContent.includes('just a moment') ||
-                         lowerContent.includes('security check') ||
-                         lowerContent.includes('access denied') ||
-                         lowerContent.includes('captcha');
+    const suspectedChallenge = await detectChallenge(page, null);
+    const isChallenged = suspectedChallenge !== 'NONE' && !(await hasProductContent(page));
 
     if (isChallenged) {
       console.log(`[Scraper] ${watcher.name}: Challenge detected, attempting resolution...`);
@@ -269,11 +270,13 @@ export async function runCheck(watcher: any): Promise<CheckResult> {
  * Auto-detect the best selector/strategy for a given URL.
  * Used by the wizard endpoint when creating a new watcher.
  */
-export async function detectSelector(url: string): Promise<{
-  selector: string | null;
-  price: number | null;
-  strategy: string | null;
-}> {
+type DetectResult = { selector: string | null; price: number | null; strategy: string | null };
+
+export function detectSelector(url: string): Promise<DetectResult> {
+  return browserSlots.run(() => detectSelectorInner(url));
+}
+
+async function detectSelectorInner(url: string): Promise<DetectResult> {
   let browser: Browser | null = null;
   let context: BrowserContext | null = null;
   let page: Page | null = null;
@@ -333,9 +336,8 @@ export async function detectSelector(url: string): Promise<{
         if (count > 0) {
           for (let i = 0; i < Math.min(count, 3); i++) {
             const text = await page.locator(strat.selector).nth(i).innerText();
-            const digits = text.replace(/\D/g, '');
-            const val = digits ? parseInt(digits, 10) : null;
-            if (val && val > 500 && val < 100000000) {
+            const val = parsePriceText(text);
+            if (val) {
               return { selector: strat.selector, price: val, strategy: strat.name };
             }
           }
@@ -444,14 +446,7 @@ async function extractWithCssSelector(page: Page, selector: string): Promise<num
     await locator.waitFor({ state: 'attached', timeout: 8000 });
     
     const text = await locator.innerText();
-    const digits = text.replace(/\D/g, '');
-    const value = digits ? parseInt(digits, 10) : null;
-    
-    // Sanity check for Chilean prices
-    if (value && value > 500 && value < 100000000) {
-      return value;
-    }
-    return null;
+    return parsePriceText(text);
   } catch {
     return null;
   }
@@ -487,7 +482,8 @@ async function extractWithHeuristic(page: Page): Promise<number | null> {
         if (style.display === 'none' || style.visibility === 'hidden') continue;
         
         const text = node.textContent.trim();
-        if (!text) continue;
+        // Skip large containers: the same price would be counted for every ancestor
+        if (!text || text.length > 200) continue;
 
         // Find price patterns
         const matches = text.match(priceRegex);
@@ -514,7 +510,8 @@ async function extractWithHeuristic(page: Page): Promise<number | null> {
           if (parentText.includes('antes')) score -= 3; // "Antes" = original price
           
           // Elements with specific classes get higher scores
-          const classes = (node.className || '').toLowerCase();
+          // getAttribute works for SVG elements too (their className is not a string)
+          const classes = (node.getAttribute('class') || '').toLowerCase();
           if (classes.includes('price') || classes.includes('precio')) score += 5;
           if (classes.includes('offer') || classes.includes('sale') || classes.includes('selling')) score += 4;
           if (classes.includes('old') || classes.includes('original') || classes.includes('list')) score -= 3;
@@ -618,6 +615,23 @@ async function checkStockAvailability(page: Page, watcher: any): Promise<boolean
 }
 
 // ─── HELPERS ────────────────────────────────────────────────────────────────
+
+/**
+ * Parse the first price in a text like "$1.299.990", "$ 49.990", "19.990,50"
+ * or "Antes $699.990 Ahora $599.990" (takes the first one). Returns whole
+ * pesos, or null if the value is outside a sane range.
+ */
+export function parsePriceText(text: string | null | undefined): number | null {
+  if (!text) return null;
+  const matches = text.match(/\d{1,3}(?:[.\s\u00a0]\d{3})+(?:,\d{1,2})?|\d+(?:,\d{1,2})?/g);
+  if (!matches) return null;
+  const values = matches
+    .map(m => parseInt(m.replace(/,\d{1,2}$/, '').replace(/\D/g, ''), 10))
+    .filter(v => Number.isFinite(v) && v > 500 && v < 100000000);
+  // When several prices appear ("Antes $699.990 Ahora $599.990") the lowest is
+  // almost always the current offer price.
+  return values.length ? Math.min(...values) : null;
+}
 
 interface BuildResultParams {
   priceValue: number | null;

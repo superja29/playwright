@@ -58,7 +58,6 @@ const CHALLENGE_INDICATORS = {
   ],
   dataDome: [
     'datadome',
-    'dd.js',
     'geo.captcha-delivery.com',
   ],
   perimeterX: [
@@ -417,7 +416,7 @@ async function handleGenericWait(
  * Check if the page has actual product content (not a challenge page).
  * If we can find structured data or typical product elements, the challenge is resolved.
  */
-async function hasProductContent(page: Page): Promise<boolean> {
+export async function hasProductContent(page: Page): Promise<boolean> {
   try {
     const indicators = await page.evaluate(() => {
       // Check for JSON-LD product data
