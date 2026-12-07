@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { api, formatCLP, STRATEGY_LABELS } from '../api';
 
 const PRESETS: Record<string, { selector: string, name: string }> = {
   'falabella.com': { selector: '.vtex-product-price-1-x-sellingPrice', name: 'Falabella (VTEX)' },
@@ -26,6 +27,7 @@ export default function NewWatcher() {
     price_selector: '',
     stock_selector: '',
     check_frequency_minutes: 60,
+    target_price: '',
     availability_strategy: 'PRICE_SELECTOR_ONLY',
     alert_on_drop: true,
     alert_on_back_in_stock: true
@@ -33,7 +35,8 @@ export default function NewWatcher() {
   const [testResult, setTestResult] = useState<any>(null);
   const [loading, setLoading] = useState(false);
   const [detecting, setDetecting] = useState(false);
-  const API = import.meta.env.VITE_API_URL || window.location.origin;
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const handleUrlChange = (e: any) => {
     const url = e.target.value;
@@ -59,21 +62,17 @@ export default function NewWatcher() {
   const autoDetect = async () => {
     if (!form.url) return alert('Ingresa una URL primero');
     setDetecting(true);
+    setError(null);
     try {
-        const res = await fetch(`${API}/api/detect-selector`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ url: form.url })
-        });
-        const data = await res.json();
+        const data = await api('/detect-selector', { method: 'POST', body: { url: form.url } });
         if (data.selector) {
             setForm({ ...form, price_selector: data.selector });
             setDetectedStore(`Auto-detectado (${data.strategy})`);
         } else {
             alert('No se pudo detectar un selector automáticamente.');
         }
-    } catch (e) {
-        alert('Error detectando selector');
+    } catch (e: any) {
+        setError(e.message);
     }
     setDetecting(false);
   };
@@ -83,36 +82,44 @@ export default function NewWatcher() {
 
   const testSelector = async () => {
     setLoading(true);
+    setError(null);
+    setTestResult(null);
     try {
-        const res = await fetch(`${API}/api/test-check`, {
+        const { url, price_selector, stock_selector, availability_strategy } = form;
+        setTestResult(await api('/test-check', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(form)
-        });
-        const data = await res.json();
-        setTestResult(data);
-    } catch (e) {
-        alert('Error testing selector');
+            body: { url, price_selector, stock_selector: stock_selector || null, availability_strategy }
+        }));
+    } catch (e: any) {
+        setError(e.message);
     }
     setLoading(false);
   };
 
   const saveWatcher = async () => {
+    setSaving(true);
+    setError(null);
     try {
-        await fetch(`${API}/api/watchers`, {
+        const created = await api('/watchers', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(form)
+            body: {
+                ...form,
+                stock_selector: form.stock_selector || null,
+                check_frequency_minutes: Number(form.check_frequency_minutes),
+                target_price: form.target_price === '' ? null : Number(form.target_price),
+            }
         });
-        navigate('/');
-    } catch (e) {
-        alert('Error saving');
+        navigate(`/watcher/${created.id}`);
+    } catch (e: any) {
+        setError(e.message);
     }
+    setSaving(false);
   };
 
   return (
     <div className="max-w-2xl mx-auto bg-white p-6 rounded shadow">
       <h2 className="text-2xl font-bold mb-4">Nuevo Watcher</h2>
+      {error && <div className="bg-red-50 border border-red-200 text-red-700 p-3 rounded mb-4 text-sm">{error}</div>}
       
       {step === 1 && (
         <div className="space-y-4">
@@ -138,7 +145,7 @@ export default function NewWatcher() {
                 <p className="text-xs text-gray-500 mt-1">Tip: Usa DevTools para copiar el selector.</p>
             </div>
 
-            <button onClick={testSelector} disabled={loading} className="w-full bg-gray-800 text-white py-2 rounded hover:bg-gray-700">
+            <button onClick={testSelector} disabled={loading || !form.url} className="w-full bg-gray-800 text-white py-2 rounded hover:bg-gray-700">
                 {loading ? 'Testeando con Playwright...' : 'Probar Selector'}
             </button>
 
@@ -147,9 +154,12 @@ export default function NewWatcher() {
                     <h4 className="font-bold">Resultado del Test: {testResult.status}</h4>
                     {testResult.status === 'OK' ? (
                         <div className="text-sm mt-2">
-                            <p>Precio Detectado: <strong>${testResult.price_value}</strong></p>
-                            <p>Texto Crudo: "{testResult.price_text}"</p>
-                            <p>En Stock: {testResult.in_stock ? 'Sí' : 'No'}</p>
+                            <p>Precio Detectado: <strong>{formatCLP(testResult.price_value)}</strong></p>
+                            <p>Método: {STRATEGY_LABELS[testResult.extraction_strategy] || testResult.extraction_strategy}</p>
+                            {form.price_selector && testResult.extraction_strategy !== 'CSS_SELECTOR' && (
+                                <p className="text-xs text-gray-500">El precio se obtuvo por un método más estable que el selector CSS; el selector queda como respaldo.</p>
+                            )}
+                            <p>En Stock: {testResult.in_stock == null ? 'Desconocido' : testResult.in_stock ? 'Sí' : 'No'}</p>
                         </div>
                     ) : (
                         <p className="text-red-600 mt-2">{testResult.error_message}</p>
@@ -170,7 +180,12 @@ export default function NewWatcher() {
             <h3 className="font-semibold text-lg">Configuración Avanzada</h3>
             <div>
                 <label className="block text-sm font-medium">Frecuencia (minutos)</label>
-                <input type="number" name="check_frequency_minutes" value={form.check_frequency_minutes} onChange={handleChange} className="w-full border p-2 rounded" />
+                <input type="number" min="5" name="check_frequency_minutes" value={form.check_frequency_minutes} onChange={handleChange} className="w-full border p-2 rounded" />
+            </div>
+            <div>
+                <label className="block text-sm font-medium">Precio objetivo (opcional)</label>
+                <input type="number" min="0" name="target_price" value={form.target_price} onChange={handleChange} className="w-full border p-2 rounded" placeholder="Ej: 299990" />
+                <p className="text-xs text-gray-500 mt-1">Te avisamos cuando el precio baje de este valor.</p>
             </div>
             <div className="flex items-center gap-2">
                 <input type="checkbox" name="alert_on_drop" checked={form.alert_on_drop} onChange={handleBoolChange} />
@@ -183,7 +198,7 @@ export default function NewWatcher() {
             
             <div className="flex gap-2 mt-6">
                 <button onClick={() => setStep(1)} className="flex-1 bg-gray-200 text-gray-800 py-2 rounded">Atrás</button>
-                <button onClick={saveWatcher} className="flex-1 bg-green-600 text-white py-2 rounded hover:bg-green-700">Guardar Watcher</button>
+                <button onClick={saveWatcher} disabled={saving} className="flex-1 bg-green-600 text-white py-2 rounded hover:bg-green-700 disabled:opacity-50">{saving ? 'Guardando...' : 'Guardar Watcher'}</button>
             </div>
         </div>
       )}

@@ -22,3 +22,6 @@ playwright/.cache/
 # IDE/system
 .vscode/
 .DS_Store
+
+# SPA build copied into the server image
+server/public/

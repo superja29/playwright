@@ -153,10 +153,11 @@ export async function createStealthBrowser(targetUrl: string, domain?: string): 
       '--disable-features=IsolateOrigins,site-per-process',
       '--disable-infobars',
       '--window-size=1920,1080',
-      '--disable-web-security',
-      '--allow-running-insecure-content',
       '--disable-extensions',
     ],
+    // Optional: point to a specific Chromium build (e.g. when the installed
+    // browser does not match the pinned Playwright version)
+    ...(process.env.PLAYWRIGHT_CHROMIUM_PATH && { executablePath: process.env.PLAYWRIGHT_CHROMIUM_PATH }),
     ...(proxy && { proxy: proxy as any })
   });
 

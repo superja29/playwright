@@ -1,11 +1,16 @@
 # PriceWatch CL
 
-WebApp para monitorear precios en tiendas online usando Playwright.
+WebApp para monitorear precios en tiendas online chilenas usando Playwright.
+
+El precio se busca con varias estrategias, de la más estable a la más frágil:
+API interna de la tienda → datos embebidos (`__NEXT_DATA__`, etc.) → JSON-LD →
+meta tags → selector CSS configurado → heurística. El selector CSS es solo un
+respaldo: en muchas tiendas no hace falta.
 
 ## Requisitos
 
-- Node.js
-- PostgreSQL (opcional, por defecto usa SQLite para local)
+- Node.js 20+
+- PostgreSQL (local, Supabase, Railway, etc.)
 
 ## Instalación
 
@@ -26,47 +31,50 @@ WebApp para monitorear precios en tiendas online usando Playwright.
 
 ## Ejecución
 
-1. **Servidor**:
-   ```bash
-   cd server
-   npm run dev
-   ```
-   El servidor correrá en http://localhost:3001
+1. **Servidor**: `cd server && npm run dev` → http://localhost:3001
+2. **Cliente**: `cd client && npm run dev` → http://localhost:5173
 
-2. **Cliente**:
-   ```bash
-   cd client
-   npm run dev
-   ```
-   El cliente correrá en http://localhost:5173
+En desarrollo Vite redirige `/api` al servidor en el puerto 3001. En producción
+el servidor sirve el cliente y la API desde el mismo origen (ver `Dockerfile` en
+la raíz). Si despliegas el cliente aparte (p. ej. Vercel), define `VITE_API_URL`.
 
 ## Uso
 
-1. Abre http://localhost:5173
-2. Crea un nuevo Watcher.
-3. Ingresa la URL del producto y el selector CSS del precio.
-4. Usa el botón "Probar Selector" para verificar.
-5. Guarda el watcher.
-6. El sistema monitoreará el precio automáticamente.
+1. Abre la app y crea un nuevo Watcher.
+2. Pega la URL del producto. "Probar" muestra el precio y con qué método se obtuvo.
+3. Opcional: selector CSS de respaldo, precio objetivo y frecuencia.
+4. En el detalle puedes **Revisar ahora**, **Pausar/Reanudar** o eliminar.
 
-## Variables de Entorno
+Si un watcher acumula bloqueos o fallos, su salud baja y se pausa solo.
+Al reanudarlo su salud vuelve a 100%.
 
-Crea un archivo `.env` en la carpeta `server/` con las siguientes variables:
+## Variables de entorno (`server/.env`)
 
-```env
-# Base de datos (Supabase Postgres)
-# Copia tu cadena desde: Supabase > Project Settings > Database > Connection string
-# Formato típico:
-# postgresql://postgres:YOUR_PASSWORD@db.<project-ref>.supabase.co:5432/postgres
-DATABASE_URL="postgresql://postgres:YOUR_SUPABASE_PASSWORD@db.jqmzttuzytscifbydidm.supabase.co:5432/postgres"
+| Variable | Obligatoria | Descripción |
+|---|---|---|
+| `DATABASE_URL` | sí | Cadena de conexión PostgreSQL |
+| `PORT` | no | Puerto (por defecto 3001) |
+| `BASIC_AUTH_USER` / `BASIC_AUTH_PASSWORD` | recomendado en producción | Protege toda la app con usuario y contraseña |
+| `RESEND_API_KEY` | no | Envío de alertas por email con Resend |
+| `NOTIFICATION_EMAIL` | con Resend | Destinatario(s) de las alertas, separados por coma |
+| `NOTIFICATION_FROM` | no | Remitente (por defecto `onboarding@resend.dev`) |
+| `PRICE_DROP_MIN_PCT` | no | Ignora bajas menores a este % (por defecto 0) |
+| `MAX_BROWSERS` | no | Navegadores Chromium simultáneos (por defecto 2) |
+| `SCHEDULER_CRON` | no | Frecuencia del planificador (por defecto `*/2 * * * *`) |
+| `DISABLE_SCHEDULER` | no | `true` para no ejecutar checks automáticos |
+| `PLAYWRIGHT_PROXY_SERVER` / `_USERNAME` / `_PASSWORD` | no | Proxy para el navegador |
+| `PLAYWRIGHT_CHROMIUM_PATH` | no | Ruta a un Chromium específico |
+| `SKIP_DB_PUSH` | no | `true` para no sincronizar el esquema al arrancar |
+| `SEED_DEMO_DATA` | no | `true` crea un watcher de ejemplo si la base está vacía |
+| `ALLOW_PRIVATE_URLS` | no | `true` permite URLs locales/privadas (solo para pruebas) |
 
-# Notificaciones (Resend) - Opcional
-RESEND_API_KEY="re_123456..."
+Ajustes avanzados del planificador: `DOMAIN_MIN_INTERVAL_MS`,
+`DOMAIN_BLOCK_COOLDOWN_MS`, `DOMAIN_MAX_COOLDOWN_MS`, `HEALTH_DECAY_FAIL`,
+`HEALTH_DECAY_BLOCK`, `HEALTH_RECOVERY`, `HEALTH_DISABLE_THRESHOLD`,
+`MAX_CONCURRENT_CHECKS`, `JITTER_MAX_MS` (ver `server/src/scheduler.ts`).
 
-# Configuración Scraper - Opcional
-PLAYWRIGHT_USER_AGENT="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36"
-DISABLE_CONTENT_BLOCK_DETECTION="false"
+## Despliegue (Railway / Docker)
 
-# Puerto del Servidor
-PORT=3001
-```
+El `Dockerfile` de la raíz compila el cliente, lo copia a `server/public` y
+arranca el servidor. Al iniciar ejecuta `prisma db push` para sincronizar el
+esquema. Health check: `GET /api/health`.
